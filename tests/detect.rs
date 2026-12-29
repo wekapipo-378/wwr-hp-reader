@@ -1582,6 +1582,24 @@ fn pulling_stays_on_the_pressed_bar() {
 }
 
 #[test]
+fn pulling_from_a_blurred_edge_reads_the_same() {
+    // 从左头外面一点、边上那一行开始拉，不能拿糊掉的颜色当标准（79% 读成过 39%）
+    let pic = Pic::load("pull_blurred_edge");
+    let image = Image::new(&pic.data, pic.w, pic.h, 3);
+    for y in 13..=24 {
+        for x in 16..=23 {
+            for reach in [2, 4, 8] {
+                let from = (f64::from(x), f64::from(y));
+                let (fill, total, found) = pull_bar(&image, from, 152.0, Some(6), 6, reach);
+                assert!(found, "{x} {y} {reach}");
+                assert!((103..=107).contains(&(fill.w)), "{x} {y} {reach}：{fill:?}");
+                assert!((130..=134).contains(&total), "{x} {y} {reach}：{total}");
+            }
+        }
+    }
+}
+
+#[test]
 fn choosing_a_kind_fixes_the_length() {
     let new = || Adjust::new(&[hp(47, 94, true)], &[], Some(94), SCREEN);
     let skill = Kind::Skill { active: true };
@@ -3891,4 +3909,18 @@ fn two_staggered_enemies_are_not_one_full_bar() {
     let mut found = bars;
     hp_reader::detect::confirm_enemies(&Image::new(&p.data, p.w, p.h, 3), &mut found);
     assert_eq!(found, bars);
+}
+
+#[test]
+fn a_plain_enemy_with_a_slightly_low_score_is_still_shown() {
+    // 特效的光盖着一点，打分 0.73，以前整条不显示（2026-12-29 用户截图）
+    let bars = on_screen("enemy_under_beam", (1920, 1080), (280, 280));
+    let one = bars
+        .iter()
+        .find(|b| (b.y - 495).abs() <= 3 && (b.x - 960).abs() <= 3);
+    let one = one.expect("中间那条敌人没认出来");
+    assert_eq!((one.kind, one.sure), (Kind::Enemy, false), "{one:?}");
+    assert!((69..=76).contains(&one.fill), "{one:?}");
+    // 补它的时候不能动到别的：被压住的干员还在
+    assert!(bars.iter().filter(|b| b.kind == Kind::Operator).count() >= 9);
 }

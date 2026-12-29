@@ -2,6 +2,7 @@
 
 use super::seen::{by_rows, in_order};
 use super::solid::{letters, LOOKS};
+use super::verify::{apart, Strip};
 use super::weights::{ONE, TWO};
 use super::{unletter, HpBar, Image, Kind, Rect, Skill};
 
@@ -1390,23 +1391,54 @@ fn keep_old(bars: &mut Vec<HpBar>, old: &[HpBar], (dx, dy): (i32, i32), length: 
 }
 
 /// 清楚的画面里也认一遍，只留很有把握的，给原来的办法补漏。
-pub(super) fn sure_ones(image: &Image, area: Area, old: &[HpBar]) -> Vec<HpBar> {
+pub(super) fn sure_ones(image: &Image, area: Area, old: &[HpBar]) -> (Vec<HpBar>, Vec<HpBar>) {
     let Some(new) = fresh(image, area, old, true) else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
     let hints = usual_lengths(area.2 - area.0);
     let usual = hints.iter().any(|h| (new.length / h - 1.0).abs() < 0.035);
     if !usual && !has_real_bars(&new.picked, new.length) {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
-    let sure = new
-        .bars
-        .into_iter()
-        .filter(|b| b.1 >= CLEAR_CHANCE && b.0.sure);
-    sure.map(|b| b.0).collect()
+    let (mut sure, mut fair) = (Vec::new(), Vec::new());
+    for (b, chance) in new.bars.into_iter().filter(|b| b.0.sure) {
+        if chance >= CLEAR_CHANCE {
+            sure.push(b);
+        } else if chance >= FAIR_CHANCE && is_plain_enemy(image, &b) {
+            fair.push(HpBar { sure: false, ..b });
+        }
+    }
+    (sure, fair)
 }
 
 const CLEAR_CHANCE: f32 = 0.8;
+/// 分数差一点，但一看就是敌人血条的，也算，只是没把握：特效盖着时会低到 0.73（2026-12-29 用户截图）
+const FAIR_CHANCE: f32 = 0.7;
+
+/// 一整条都是血条的橙红色，上下两边又都平直地一下子变掉。
+///
+/// 光放低分数线，307 张里会多 5 条假的（衣服、「PAUSE」、倒计时的红底），都不满足这个。
+fn is_plain_enemy(image: &Image, b: &HpBar) -> bool {
+    let (left, right) = (b.x + 1, b.x + b.fill - 1);
+    let (above, below) = (b.y - 2, b.y + b.thick + 1);
+    let inside = left > 0 && right < image.width as i32 && above >= 0;
+    if b.kind != Kind::Enemy || b.fill < 3 * b.thick || !inside || below >= image.height as i32 {
+        return false;
+    }
+    let of = |x: i32, y: i32| image.bgr(x as usize, y as usize).map(f64::from);
+    let Some(body) = Strip::new(image, b.y, b.thick).and_then(|s| s.middle(left..right)) else {
+        return false;
+    };
+    let [hue, saturation, value] = super::to_hsv(body.map(|v| v as u8));
+    let orange = (4..=11).contains(&hue) && saturation >= 145 && value >= 150;
+    // 这一行里和条的颜色一样、不一样的占多少
+    let share = |y: i32, other: bool| {
+        let n = (left..right).filter(|x| (apart(of(*x, y), body) >= 25.0) == other);
+        n.count() as f64 / f64::from(right - left)
+    };
+    let middle = b.y + b.thick / 2;
+    orange && share(middle, false) >= 0.8 && share(above, true) >= 0.8 && share(below, true) >= 0.8
+}
 
 /// 刚挨打的干员。右边不暗反亮，打分会很低。
 fn is_hurt(b: &Band, length: f32) -> bool {

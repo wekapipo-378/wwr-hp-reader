@@ -1,10 +1,14 @@
-//! 日志：exe 旁边的 `out/logs/hp_<时间>.log`，和 WWR 的放法一样。
+//! 日志：exe 旁边的 `out/logs/hp_<时间>.log`，和 WWR 的放法一样。只留最近的几份。
 
-use std::fs::{create_dir_all, File};
+use std::fs::{create_dir_all, read_dir, remove_file, File};
 use std::io::Write;
+use std::path::Path;
 use std::sync::Mutex;
 
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+
+/// 留最近这么多份（用户 2026-12-29 定），打开程序时删掉更早的。
+const KEEP: usize = 30;
 
 static LOG: Mutex<Option<File>> = Mutex::new(None);
 
@@ -28,7 +32,40 @@ pub(crate) fn start() -> std::io::Result<()> {
     );
     let file = File::create(dir.join(name))?;
     *LOG.lock().unwrap_or_else(|e| e.into_inner()) = Some(file);
+    match drop_old(&dir) {
+        Ok(0) => {}
+        Ok(n) => write(&format!("删掉 {n} 份旧日志")),
+        Err(why) => write(&format!("旧日志没删掉：{why}")),
+    }
     Ok(())
+}
+
+/// 是这个程序自己建的日志：`hp_年月日_时分秒.log`。别的文件不碰。
+fn is_ours(name: &str) -> bool {
+    let time = name
+        .strip_prefix("hp_")
+        .and_then(|n| n.strip_suffix(".log"));
+    time.is_some_and(|t| {
+        let digit = |(i, c): (usize, char)| if i == 8 { c == '_' } else { c.is_ascii_digit() };
+        t.len() == 15 && t.chars().enumerate().all(digit)
+    })
+}
+
+/// 只留最近 [`KEEP`] 份，返回删了几份。名字就是时间，按名字排就是按先后排。
+fn drop_old(dir: &Path) -> std::io::Result<usize> {
+    let mut names = Vec::new();
+    for entry in read_dir(dir)? {
+        let name = entry?.file_name().to_string_lossy().into_owned();
+        if is_ours(&name) {
+            names.push(name);
+        }
+    }
+    names.sort_unstable();
+    let old = names.len().saturating_sub(KEEP);
+    for name in &names[..old] {
+        remove_file(dir.join(name))?;
+    }
+    Ok(old)
 }
 
 pub(crate) fn write(text: &str) {

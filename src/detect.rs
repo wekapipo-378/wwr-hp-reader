@@ -264,7 +264,7 @@ fn find(image: &Image, region: Rect) -> (Vec<HpBar>, Option<Vec<HpBar>>) {
     if let Some(bars) = find_small_window(image, region) {
         return (bars.clone(), Some(bars));
     }
-    let (mut here, mut all) = find_any(image, region);
+    let (mut here, mut all, fair) = find_any(image, region);
     let (w, h) = (image.width as i32, image.height as i32);
     let whole = Rect { x: 0, y: 0, w, h };
     if region == whole && all.as_ref() == Some(&here) {
@@ -278,7 +278,41 @@ fn find(image: &Image, region: Rect) -> (Vec<HpBar>, Option<Vec<HpBar>>) {
             }
         });
     }
+    add_fair(image, region, &mut here, &fair);
+    if let Some(all) = &mut all {
+        add_fair(image, whole, all, &fair);
+    }
     (here, all)
+}
+
+/// 都认完了，再往空着的地方补分数差一点的敌人。
+///
+/// 一起认的话会带坏旁边的：被费用图标隔开的干员接不回去（2026-12-29 试出来的），
+/// 所以另外认一遍，只拿补的那几条，原来的一条都不动。
+fn add_fair(image: &Image, region: Rect, bars: &mut Vec<HpBar>, fair: &[HpBar]) {
+    let touch = |a: &HpBar, b: &HpBar| {
+        let rows = |b: &HpBar| if b.skill.is_some() { 2 } else { 1 } * b.thick;
+        let level = a.y < b.y + rows(b) + 2 && b.y < a.y + rows(a) + 2;
+        level && a.x < b.x + b.total && b.x < a.x + a.total
+    };
+    let mut new = fair.to_vec();
+    let clip = |v: i32| v.max(0) as usize;
+    let x1 = region.x.saturating_add(region.w);
+    let y1 = region.y.saturating_add(region.h);
+    keep_inside(
+        &mut new,
+        (clip(region.x), clip(region.y), clip(x1), clip(y1)),
+    );
+    new.retain(|n| !bars.iter().any(|b| touch(b, n)));
+    if new.is_empty() {
+        return;
+    }
+    let mut again = bars.clone();
+    again.extend(&new);
+    verify::verify(image, region, &mut again);
+    again.retain(|a| new.iter().any(|n| touch(a, n)) && !bars.iter().any(|b| touch(a, b)));
+    bars.extend(again);
+    bars.sort_by_key(|b| (b.y, b.x));
 }
 
 /// 大屏幕上框了一个小视频窗口：框的形状和游戏画面一样、里面的条又细，
@@ -342,7 +376,9 @@ fn find_small_window(image: &Image, region: Rect) -> Option<Vec<HpBar>> {
     Some(bars)
 }
 
-fn find_any(image: &Image, region: Rect) -> (Vec<HpBar>, Option<Vec<HpBar>>) {
+///
+/// 第三个是分数差一点的敌人，最后才看补不补。
+fn find_any(image: &Image, region: Rect) -> (Vec<HpBar>, Option<Vec<HpBar>>, Vec<HpBar>) {
     let whole = Rect {
         x: 0,
         y: 0,
@@ -377,7 +413,7 @@ fn find_any(image: &Image, region: Rect) -> (Vec<HpBar>, Option<Vec<HpBar>>) {
         soft::mend_full(&mut bars, image.width);
         split_joined(image, here, &mut bars);
         abreast::fill_hidden(image, &mut bars);
-        return (bars, None);
+        return (bars, None, Vec::new());
     };
     pairs::add(image, &mut bars);
     fakes::drop(image, &mut bars);
@@ -387,7 +423,7 @@ fn find_any(image: &Image, region: Rect) -> (Vec<HpBar>, Option<Vec<HpBar>>) {
     bars.sort_by_key(|b| (b.y, b.x));
     let all = (place == whole).then(|| bars.clone());
     keep_inside(&mut bars, here);
-    (bars, all)
+    (bars, all, Vec::new())
 }
 
 /// 清楚的画面：原来的办法为主，低清的办法补它漏掉的（2026-12-26 用户的 1080p 视频截图）。
@@ -395,7 +431,7 @@ fn find_clear(
     image: &Image,
     region: Rect,
     here: (usize, usize, usize, usize),
-) -> (Vec<HpBar>, Option<Vec<HpBar>>) {
+) -> (Vec<HpBar>, Option<Vec<HpBar>>, Vec<HpBar>) {
     let all = (0, 0, image.width, image.height);
     let whole = Rect {
         x: 0,
@@ -410,7 +446,7 @@ fn find_clear(
         let bars = bars.join().unwrap().unwrap_or_else(|| everywhere.clone());
         (everywhere, bars)
     });
-    let mut more = soft::sure_ones(image, all, &everywhere);
+    let (mut more, fair) = soft::sure_ones(image, all, &everywhere);
     fakes::drop(image, &mut more);
     let finish = |bars: &mut Vec<HpBar>, area| {
         mend_pale_heads(image, bars);
@@ -426,7 +462,7 @@ fn find_clear(
     } else {
         finish(&mut everywhere, all);
     }
-    (bars, Some(everywhere))
+    (bars, Some(everywhere), fair)
 }
 
 /// 把低清的办法很有把握的 `more` 补进 `bars`：没有的加上，没看清的按它的改，看清了的不动。
@@ -1484,17 +1520,28 @@ fn pulled_fill(
 ) -> Option<Rect> {
     const EDGE: i32 = 2; // 条最上最下的一两行会糊，按在上面时往里看这么多行
     let whole = |f: &Rect| 5 * f.h >= 3 * h;
+    let sliver = |f: &Rect| 5 * f.h < 2 * h; // 只有条边上糊掉的一两行这么薄
+    let same_left = |f: &Rect, g: &Rect| (f.x - g.x).abs() <= 2;
     // 剩下的血总在左头
     let on_row = |y: i32| {
         let xs = left..right.min(left + 2 * h.max(4));
         let ok = |f: &Rect| f.x < right && f.x + f.w > left && (whole(f) || f.w >= 2 * h);
-        let mut found = xs.filter_map(|x| fill_near(image, (x, y), 0, thick).filter(ok));
-        let first = found.next()?;
+        let found: Vec<Rect> = xs
+            .filter_map(|x| fill_near(image, (x, y), 0, thick).filter(ok))
+            .collect();
+        let first = *found.first()?;
         // 左头糊掉的一两列颜色不一样，会单独成一小截，紧接着的才是条
         let end = first.x + first.w;
-        let next = found.find(|f| f.x + f.w > end);
-        next.filter(|f| first.w < h && f.x <= end + 1 && f.w >= 2 * h)
-            .or(Some(first))
+        let next = found.iter().find(|f| f.x + f.w > end);
+        let one = next
+            .filter(|f| first.w < h && f.x <= end + 1 && f.w >= 2 * h)
+            .unwrap_or(&first);
+        // 拿糊掉的那一列当标准会半路断开（79% 读成 39%），同一个左头的里面走得最远的才对
+        found
+            .iter()
+            .filter(|f| same_left(f, one))
+            .min_by_key(|f| -f.w) // 一样长的用头一个
+            .copied()
     };
     let far = reach.max(EDGE);
     let rows = (0..=far).flat_map(|d| [y - d, y + d]);
@@ -1502,12 +1549,16 @@ fn pulled_fill(
     let away = |f: &Rect| (f.y - y).max(y - (f.y + f.h - 1)).max(0);
     let here = |f: &&Rect| away(f) == 0;
     let near = all.iter().filter(|f| away(f) <= reach);
-    all.iter()
+    let f = all
+        .iter()
         .filter(here)
         .find(|f| whole(f))
-        .or_else(|| all.iter().find(here))
-        .or_else(|| near.min_by_key(|f| (away(f), !whole(f))))
-        .copied()
+        .or_else(|| all.iter().filter(here).find(|f| !sliver(f)))
+        .or_else(|| near.min_by_key(|f| (sliver(f), away(f), !whole(f))))
+        .or_else(|| all.iter().find(here))?;
+    // 上下边的颜色也是糊的，到正中间那一行再量一遍
+    let middle = on_row(f.y + f.h / 2).filter(|g| same_left(f, g) && g.w > f.w);
+    Some(middle.unwrap_or(*f))
 }
 
 /// 人从条的左端拉到右端，整条就是这么长。返回有颜色的那段、整条多长、颜色找没找到。

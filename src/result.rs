@@ -508,6 +508,16 @@ impl ResultView {
             (SNAP_PX / self.camera.zoom()).clamp(2.0, 8.0) as i32,
         )
     }
+
+    /// 从 `a` 拉到 `b` 以后是什么样，拉的是第几条。
+    fn with_pulled(&self, a: (i32, i32), b: (i32, i32)) -> (Adjust, usize) {
+        let image = self.shot.image();
+        let (fill, total, found) = self.pulled(a, b);
+        let mut adjust = self.adjust.clone();
+        let i = adjust.add_pulled(fill, kind_of(&image, fill), total, found);
+        adjust.find_shield(&image, i);
+        (adjust, i)
+    }
 }
 
 fn view<R>(f: impl FnOnce(&mut ResultView) -> R) -> Option<R> {
@@ -825,10 +835,8 @@ pub(crate) fn picked(choice: Choice) {
 fn pull(window: HWND, from: (i32, i32), to: (i32, i32)) {
     let new = view(|r| {
         r.note.clear();
-        let (fill, total, found) = r.pulled(from, to);
-        let what = kind_of(&r.shot.image(), fill);
-        let i = r.adjust.add_pulled(fill, what, total, found);
-        r.adjust.find_shield(&r.shot.image(), i);
+        let (adjust, i) = r.with_pulled(from, to);
+        r.adjust = adjust;
         r.hover = Some(i);
         r.show_row(i);
         let bar = describe(&r.adjust.bars[i..=i]);
@@ -1310,22 +1318,12 @@ fn paint_picture(dc: HDC, r: &ResultView) {
     }
     if let Some(Press::Draw(from, to)) = r.press {
         if (from.0 - to.0).abs() >= DRAW_PX {
-            let (fill, total, _) = r.pulled(from, to);
-            let b = HpBar {
-                x: fill.x,
-                y: fill.y,
-                thick: fill.h,
-                fill: fill.w,
-                total,
-                sure: false,
-                kind: Kind::Enemy,
-                skill: None,
-                shield: 0,
-            };
-            marks(dc, r, &b);
-            let x = if to.0 < from.0 { b.x } else { b.x + total };
-            let share = 100.0 * f64::from(fill.w) / f64::from(total.max(1));
-            paint_lens(dc, r, x, &b, &format!("{:.1}%", share.min(100.0)));
+            // 和松手以后一模一样地算：不然敌人血条拉到一半写着 90%，一松手跳成 70%
+            let (adjust, i) = r.with_pulled(from, to);
+            let b = &adjust.bars[i];
+            marks(dc, r, b);
+            let x = if to.0 < from.0 { b.x } else { b.x + b.total };
+            paint_lens(dc, r, x, b, &adjust.whole_label(i));
         }
     }
 }
