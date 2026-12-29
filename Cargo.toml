@@ -1,0 +1,53 @@
+[package]
+name = "wwr-hp-reader"
+version = "0.1.0"
+edition = "2021"
+description = "WWR显血工具：框选屏幕，读敌人血条百分比"
+license = "MIT"
+publish = false
+
+[lib]
+name = "hp_reader"
+
+[[bin]]
+name = "wwr-hp-reader"
+path = "src/main.rs"
+test = false # 测试都在 tests/ 里；它要管理员权限，测试时跑不起来
+
+[dependencies]
+png = "0.18.1"
+
+# 系统自带的图片解码只有这个库里有
+[dependencies.windows]
+version = "0.62.2"
+features = ["Win32_Graphics_Imaging", "Win32_System_Com"]
+
+[dependencies.windows-sys]
+version = "0.61.2"
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Controls",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[build-dependencies]
+winresource = "0.1.31"
