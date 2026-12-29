@@ -18,6 +18,7 @@ mod ends;
 mod enemy;
 mod fakes;
 mod fit;
+mod long;
 mod missed;
 mod operators;
 mod over;
@@ -38,6 +39,7 @@ mod weights;
 pub use ends::confirm_ends;
 pub use enemy::{confirm_enemies, is_pattern};
 pub use fit::{find as find_fits, goes_on, odd_ends, under_slot, Fit};
+pub use long::find_long;
 pub use operators::OPERATOR_LONGER;
 pub use over::{doubt_covered, doubt_operators};
 pub use recheck::confirm;
@@ -179,7 +181,7 @@ impl<'a> Image<'a> {
         }
     }
 
-    fn bgr(&self, x: usize, y: usize) -> [u8; 3] {
+    pub(crate) fn bgr(&self, x: usize, y: usize) -> [u8; 3] {
         let i = (y * self.width + x) * self.step;
         [self.data[i], self.data[i + 1], self.data[i + 2]]
     }

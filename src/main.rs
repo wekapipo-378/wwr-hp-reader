@@ -28,8 +28,10 @@ use std::ptr::{null, null_mut};
 use std::rc::Rc;
 use std::time::Instant;
 
-use hp_reader::detect::{find_here_and_all, in_bullet_time, playing_width, HpBar, Rect};
+use hp_reader::detect::{in_bullet_time, playing_width, HpBar, Rect};
 use hp_reader::keys::Hotkey;
+use hp_reader::recolor::{correct, Kept};
+use hp_reader::steady::{read, Reading};
 use hp_reader::view::{describe, summary, Adjust, Full, Group, Pin};
 use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::*;
@@ -362,16 +364,11 @@ pub(crate) struct Found {
 /// 算每条整条多长，全看画面里的条。第二个是要告诉人的话。
 ///
 /// 以前要人填界面缩放、选窗口（用户 2026-12-28 去掉）：不填和填对的考卷成绩一样，填错反而多漏。
-fn measure(shot: &Shot, found: &Found) -> (Adjust, String) {
+fn measure(shot: &Shot, found: &Found, mut adjust: Adjust) -> (Adjust, String) {
     let (region, bars, screen) = (found.region, &found.bars, &found.screen);
     let size = (shot.width, shot.height);
     let wide = playing_width(&shot.image()) as i32;
     log::write(&format!("画面大小 {size:?}，游戏宽 {wide}"));
-    let mut adjust = Adjust::playing(bars, screen, None, size, wide);
-    adjust.find_shields(&shot.image());
-    adjust.fill_up(&shot.image());
-    adjust.confirm(&shot.image());
-    adjust.complete(&shot.image(), region);
     adjust.show_errors(with(|a| a.show_errors));
     log::write(&format!(
         "统一长度后（整条 {:?}）：{}",
@@ -443,10 +440,43 @@ fn place_pins(shot: &Shot, found: &Found, adjust: &mut Adjust) {
     }
 }
 
+/// 画面调过色的，倒回原来的颜色再认一遍。第二个是要告诉人的话。
+pub(crate) fn recolored(
+    shot: &Shot,
+    found: &Found,
+    old: &Adjust,
+) -> Result<(Shot, Found, Adjust, String), String> {
+    let start = Instant::now();
+    let new = correct(&shot.image(), found.region);
+    let time = start.elapsed().as_millis();
+    let new = new.map_err(|why| {
+        log::write(&format!("颜色校正：{why:?}，用时 {time} 毫秒"));
+        match why {
+            Kept::Fine => "颜色正常",
+            Kept::Failed => "校正不了",
+        }
+    })?;
+    log::write(&format!("颜色校正：{:?}，用时 {time} 毫秒", new.tune));
+    let shot = shot.repainted(&new.data)?;
+    let found = Found {
+        region: found.region,
+        place: found.place,
+        bars: new.reading.bars,
+        screen: new.reading.screen,
+    };
+    let (mut adjust, note) = measure(&shot, &found, new.reading.adjust);
+    adjust.take_over(old, &shot.image());
+    Ok((shot, found, adjust, note))
+}
+
 /// 识别 `region` 里的，把结果摆出来。
 fn show_bars(shot: Rc<Shot>, region: Rect, note: &str) {
     let start = Instant::now();
-    let (bars, screen) = find_here_and_all(&shot.image(), region);
+    let Reading {
+        bars,
+        screen,
+        adjust,
+    } = read(&shot.image(), region);
     let find = start.elapsed().as_millis();
     let how = if in_bullet_time(&shot.image(), region) {
         "（选中干员）"
@@ -463,7 +493,7 @@ fn show_bars(shot: Rc<Shot>, region: Rect, note: &str) {
         bars,
         screen,
     };
-    let (mut adjust, more) = measure(&shot, &found);
+    let (mut adjust, more) = measure(&shot, &found, adjust);
     place_pins(&shot, &found, &mut adjust);
     let note = [note, &more].join("　").trim().to_string();
     with(|a| a.note.clear());
@@ -716,7 +746,7 @@ fn open_main(log_error: Option<String>) -> bool {
         note += &pinned::start();
         let (errors, why) = switch::check_box(window);
         note += &why;
-        note += &switch::kind_boxes(window);
+        switch::kind_boxes(window);
         let edit = values::edit_box(window);
         with(|a| a.edit = Some(edit));
         values::show(Group::Enemy);

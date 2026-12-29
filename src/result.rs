@@ -9,7 +9,7 @@
 use std::ptr::{null, null_mut};
 use std::rc::Rc;
 
-use hp_reader::detect::{fill_at, kind_of, long_total, pull_bar, HpBar, Kind, Rect};
+use hp_reader::detect::{fill_at, find_long, kind_of, long_total, pull_bar, HpBar, Kind, Rect};
 use hp_reader::view::{
     describe, group_of, place_labels, place_texts, selected_text, view_box, zoom_to_fit, Adjust,
     Area, Camera, Full, Group, Label, Lean, Part, Pin, TextAt,
@@ -43,7 +43,8 @@ const BUTTON: i32 = 84; // 「复制图片」「另存为」多宽
 const TYPING: i32 = 240; // 右下角填最大值的地方多高
 const TABLE_TOP: i32 = 44; // 里面的表从这里开始，下面留一行放「编辑数值」
 const TABLE: i32 = 154;
-const EDIT: i32 = 76; // 「编辑模式」多宽
+const EDIT: i32 = 76; // 「编辑模式」「颜色校正」多宽
+const LONG: i32 = 104; // 「识别Boss血条」多宽
 const ROW: i32 = 28;
 const SECOND: i32 = 176; // 列表里最大值从这里写起
 const BADGE_END: i32 = 38; // 列表里编号占到这里
@@ -217,6 +218,30 @@ impl ResultView {
         (a.0..a.2).contains(&x) && (a.1..a.3).contains(&y)
     }
 
+    /// 「识别Boss血条」在「编辑模式」的左边。
+    fn long_button(&self) -> Area {
+        let s = |v| scaled(self.window, v);
+        let (left, top, _, bottom) = self.pull_button();
+        (left - s(8 + LONG), top, left - s(8), bottom)
+    }
+
+    /// 「颜色校正」在「识别Boss血条」的左边。
+    fn color_button(&self) -> Area {
+        let s = |v| scaled(self.window, v);
+        let (left, top, _, bottom) = self.long_button();
+        (left - s(8 + EDIT), top, left - s(8), bottom)
+    }
+
+    fn on_color_button(&self, (x, y): (i32, i32)) -> bool {
+        let a = self.color_button();
+        (a.0..a.2).contains(&x) && (a.1..a.3).contains(&y)
+    }
+
+    fn on_long_button(&self, (x, y): (i32, i32)) -> bool {
+        let a = self.long_button();
+        (a.0..a.2).contains(&x) && (a.1..a.3).contains(&y)
+    }
+
     /// 「编辑数值」在右下角，表的下面。
     fn table_button(&self) -> Area {
         let s = |v| scaled(self.window, v);
@@ -337,9 +362,10 @@ impl ResultView {
             run(number, self.small, middle),
             run(self.adjust.label(i), self.bold, left + s(46)),
         ];
-        let mut next = left + s(SECOND);
+        let from = left + s(46) + text_size(dc, self.bold, &self.adjust.label(i)).0;
+        // 长条的误差多写一位，前面写不下时往后让
+        let mut next = (left + s(SECOND)).max(from + s(10));
         if let Some(parts) = self.adjust.parts(i) {
-            let from = left + s(46) + text_size(dc, self.bold, &self.adjust.label(i)).0;
             next = next.max(from + text_size(dc, self.small, &parts).0 + s(6));
             all.push(run(parts, self.small, from));
         }
@@ -846,6 +872,62 @@ fn pull(window: HWND, from: (i32, i32), to: (i32, i32)) {
         crate::log::write(&line);
         choose_to_fill(window, i, false);
     }
+}
+
+/// 画面调过亮度、饱和度之类的，倒回原来的颜色再认一遍，画面也换成倒回去的。按了才用。
+fn recolor(window: HWND) {
+    let Some((shot, found, adjust)) = view(|r| {
+        r.note.clear();
+        (r.shot.clone(), r.found.clone(), r.adjust.clone())
+    }) else {
+        return;
+    };
+    // 要一两秒
+    let old = unsafe { SetCursor(LoadCursorW(null_mut(), IDC_WAIT)) };
+    let new = crate::recolored(&shot, &found, &adjust);
+    unsafe { SetCursor(old) };
+    let done = new.is_ok();
+    view(|r| match new {
+        Ok((shot, found, adjust, note)) => {
+            (r.shot, r.found) = (Rc::new(shot), Rc::new(found));
+            (r.adjust, r.note) = (adjust, note);
+            (r.press, r.hover, r.selection, r.scroll) = (None, None, None, 0);
+        }
+        Err(why) => r.note = why,
+    });
+    if done {
+        choose(window, None, false);
+    }
+    unsafe { InvalidateRect(window, null(), 0) };
+}
+
+/// 找框里没标出来的深红长条，都算「其他」。平时不自动认，按了按钮才找（用户 2026-12-29 要的）。
+fn add_long(window: HWND) {
+    let new = view(|r| {
+        let found = find_long(&r.shot.image(), r.found.region, &r.adjust.bars);
+        let add = |(b, known): (HpBar, bool)| {
+            let fill = Rect {
+                x: b.x,
+                y: b.y,
+                w: b.fill,
+                h: b.thick,
+            };
+            r.adjust.add_boss(fill, known.then_some(b.total))
+        };
+        let all: Vec<usize> = found.into_iter().map(add).collect();
+        r.note = if all.is_empty() {
+            "没找到Boss血条".into()
+        } else {
+            String::new()
+        };
+        let bars: Vec<HpBar> = all.iter().map(|i| r.adjust.bars[*i]).collect();
+        crate::log::write(&format!("识别Boss血条：{}", describe(&bars)));
+        all.first().copied()
+    });
+    if let Some(Some(i)) = new {
+        choose_to_fill(window, i, false);
+    }
+    unsafe { InvalidateRect(window, null(), 0) };
 }
 
 /// 在 `at` 放一条选好的种类。
@@ -1356,13 +1438,8 @@ fn paint_list(dc: HDC, r: &ResultView) {
             let (from, to) = (from - s(4), to + s(4));
             shot::fill(dc, from, top + s(2), to, bottom - s(2), UNSURE_COLOR);
         }
-        for (k, run) in runs.iter().enumerate().skip(1) {
-            let end = if k == 1 {
-                left + s(SECOND - 4)
-            } else {
-                right - s(6)
-            };
-            let area = (run.left, top, end, bottom);
+        for run in runs.iter().skip(1) {
+            let area = (run.left, top, right - s(6), bottom);
             write(dc, run.font, ink, &run.text, area, ONE_LINE);
         }
         let Some(selection) = r.selection else {
@@ -1434,8 +1511,10 @@ fn paint(window: HWND) {
             let how = DT_SINGLELINE | DT_VCENTER | DT_CENTER;
             write(dc, r.small, ink, text, area, how);
         }
-        let pull = r.pull_button();
+        let (pull, long, color) = (r.pull_button(), r.long_button(), r.color_button());
         for (text, area, on) in [
+            ("颜色校正", color, false),
+            ("识别Boss血条", long, false),
             ("编辑模式", pull, r.pulling),
             ("编辑数值", r.table_button(), r.table),
         ] {
@@ -1455,14 +1534,14 @@ fn paint(window: HWND) {
             ("", "")
         };
         let start = at + if other { s(164) } else { 0 };
-        if start + s(90) > pull.0 {
+        if start + s(90) > color.0 {
             zoom.clear(); // 窗口小，放不下
         }
         for (text, left, right) in [
             (hint, at, at + s(64)),
             (unit, at + s(122), at + s(156)),
             (&zoom, start, start + s(90)),
-            (&r.note, start + s(98), pull.0 - s(8)),
+            (&r.note, start + s(98), long.0 - s(8)),
         ] {
             write(
                 dc,
@@ -1508,6 +1587,18 @@ fn button_down(window: HWND, at: (i32, i32), left: bool) {
     if view(|r| r.on_pull_button(at)) == Some(true) {
         if left {
             edit_mode(window, view(|r| !r.pulling) == Some(true));
+        }
+        return;
+    }
+    if view(|r| r.on_color_button(at)) == Some(true) {
+        if left {
+            recolor(window);
+        }
+        return;
+    }
+    if view(|r| r.on_long_button(at)) == Some(true) {
+        if left {
+            add_long(window);
         }
         return;
     }
@@ -1897,6 +1988,8 @@ unsafe extern "system" fn proc(window: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 } else if r.handle_at(at).is_some() {
                     IDC_SIZEWE
                 } else if r.on_pull_button(at)
+                    || r.on_long_button(at)
+                    || r.on_color_button(at)
                     || r.on_table_button(at)
                     || r.tab_at(at).is_some()
                     || r.number_at(at).is_some()

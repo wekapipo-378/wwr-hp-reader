@@ -181,6 +181,24 @@ impl Shot {
         }
     }
 
+    /// 一样大、一样位置的画面，颜色换成 `data`：一行接一行，每个像素蓝、绿、红。
+    pub fn repainted(&self, data: &[u8]) -> Result<Self, String> {
+        let mut shot = Self::blank(self.width, self.height)?;
+        (shot.left, shot.top, shot.is_picture) = (self.left, self.top, self.is_picture);
+        let size = self.width as usize * self.height as usize;
+        assert_eq!(data.len(), size * 3, "画面大小对不上");
+        let to = unsafe { std::slice::from_raw_parts_mut(shot.pixels.cast_mut(), size * 4) };
+        for (to, from) in to
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(data.as_chunks::<3>().0)
+        {
+            to[..3].copy_from_slice(from);
+        }
+        Ok(shot)
+    }
+
     pub fn image(&self) -> Image<'_> {
         let (w, h) = (self.width as usize, self.height as usize);
         // 32 位图每行正好 4×宽，没有补齐

@@ -1404,7 +1404,7 @@ pub(super) fn sure_ones(image: &Image, area: Area, old: &[HpBar]) -> (Vec<HpBar>
     for (b, chance) in new.bars.into_iter().filter(|b| b.0.sure) {
         if chance >= CLEAR_CHANCE {
             sure.push(b);
-        } else if chance >= FAIR_CHANCE && is_plain_enemy(image, &b) {
+        } else if is_plain_enemy(image, &b) && !super::in_enemy_icon(image, &b) {
             fair.push(HpBar { sure: false, ..b });
         }
     }
@@ -1412,12 +1412,11 @@ pub(super) fn sure_ones(image: &Image, area: Area, old: &[HpBar]) -> (Vec<HpBar>
 }
 
 const CLEAR_CHANCE: f32 = 0.8;
-/// 分数差一点，但一看就是敌人血条的，也算，只是没把握：特效盖着时会低到 0.73（2026-12-29 用户截图）
-const FAIR_CHANCE: f32 = 0.7;
 
-/// 一整条都是血条的橙红色，上下两边又都平直地一下子变掉。
+/// 分数不够，但一看就是敌人血条：整条都是血条的橙红色，上下两边又都平直地一下子变掉。
 ///
-/// 光放低分数线，307 张里会多 5 条假的（衣服、「PAUSE」、倒计时的红底），都不满足这个。
+/// 特效盖着时，画面稍微变一点分数就在 0.57～0.90 之间跳，不能靠放低分数线；这两样一直成立，
+/// 307 张里也没有因此多出假的（2026-12-29 用户截图）。
 fn is_plain_enemy(image: &Image, b: &HpBar) -> bool {
     let (left, right) = (b.x + 1, b.x + b.fill - 1);
     let (above, below) = (b.y - 2, b.y + b.thick + 1);

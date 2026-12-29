@@ -1298,6 +1298,40 @@ impl Adjust {
         i
     }
 
+    /// 同一张画面重新认了一遍：人在 `old` 里动过的、固定的、填了数的都留着，其余的算没把握。
+    pub fn take_over(&mut self, old: &Self, image: &Image) {
+        self.bars.iter_mut().for_each(|b| b.sure = false);
+        for (i, bar) in old.bars.iter().enumerate() {
+            let by_hand = old.touched[i] || old.pinned[i].is_some() || old.origin[i].is_none();
+            if !by_hand && old.picked[i].is_none() {
+                continue;
+            }
+            let same = |b: &HpBar| {
+                let level = 2 * (b.y - bar.y).abs() <= bar.thick;
+                level && group_of(b.kind) == group_of(bar.kind) && (b.x - bar.x).abs() <= bar.thick
+            };
+            let there = self.bars.iter().position(same);
+            let at = match there.filter(|_| !by_hand) {
+                Some(at) => at,
+                None => {
+                    let pin = Pin {
+                        bar: *bar,
+                        color: old.pinned[i].unwrap_or(group_of(bar.kind)),
+                        open: old.is_endless(i),
+                    };
+                    let at = self.place_pin(image, &pin);
+                    self.bars[at] = *bar;
+                    self.endless[at] = old.endless[i];
+                    self.pulled[at] = old.pulled[i];
+                    self.right_moved[at] = old.right_moved[i];
+                    self.pinned[at] = old.pinned[i];
+                    at
+                }
+            };
+            self.picked[at].clone_from(&old.picked[i]);
+        }
+    }
+
     /// 误差要不要显示。
     pub fn show_errors(&mut self, on: bool) {
         self.errors = on;

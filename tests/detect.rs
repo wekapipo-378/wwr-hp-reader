@@ -2,10 +2,12 @@
 
 use hp_reader::detect::{
     confirm, confirm_ends, confirm_enemies, fades_out, fill_at, fill_from_drag, find_here_and_all,
-    find_hp_bars, half_columns, in_bullet_time, is_pattern, kind_of, long_total, playing_width,
-    pull_bar, HpBar, Image, Kind, Rect, Skill,
+    find_hp_bars, find_long, half_columns, in_bullet_time, is_pattern, kind_of, long_total,
+    playing_width, pull_bar, HpBar, Image, Kind, Rect, Skill,
 };
 use hp_reader::keys::Hotkey;
+use hp_reader::recolor::{correct, Kept};
+use hp_reader::steady::read_once;
 use hp_reader::view::{
     box_from_drag, chosen_by, filled_by, length_at_scale, margin, parse_fulls, parse_scale,
     place_labels, place_texts, search, selected_text, split, summary, view_box, zoom_to_fit,
@@ -3923,4 +3925,111 @@ fn a_plain_enemy_with_a_slightly_low_score_is_still_shown() {
     assert!((69..=76).contains(&one.fill), "{one:?}");
     // 补它的时候不能动到别的：被压住的干员还在
     assert!(bars.iter().filter(|b| b.kind == Kind::Operator).count() >= 9);
+}
+
+#[test]
+fn long_red_bars_are_found_only_when_asked() {
+    let whole = rect(0, 0, 1920, 1080);
+    // 中间有小图案的：有空槽，整条也要量对
+    let pic = pasted("pull_blurred_edge", (1920, 1080), (1300, 245));
+    let image = Image::new(&pic.data, pic.w, pic.h, 3);
+    let found = find_long(&image, whole, &[]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    let (b, known) = found[0];
+    assert!(known && b.kind == Kind::Boss && !b.sure, "{b:?}");
+    assert!(
+        (103..=107).contains(&b.fill) && (131..=135).contains(&b.total),
+        "{b:?}"
+    );
+    // 标过的不再找出来；平时的识别不认它
+    assert!(find_long(&image, whole, &[b]).is_empty());
+    assert!(find_hp_bars(&image, whole)
+        .iter()
+        .all(|o| o.kind != Kind::Boss));
+
+    // 红色警示框的边：两头连着往下拐的红线
+    let red = [40, 40, 200];
+    let mut pic = Pic::plain(1920, 1080, [90, 95, 100]);
+    pic.paint(600, 500, 150, 10, red);
+    let bar = |pic: &Pic| find_long(&Image::new(&pic.data, pic.w, pic.h, 3), whole, &[]).len();
+    assert_eq!(bar(&pic), 1);
+    pic.paint(600, 500, 8, 80, red);
+    assert_eq!(bar(&pic), 0);
+}
+
+/// 照游戏画面那样摆几条：干员血条下面紧挨着技力条，还有两条敌人。
+fn bars_on_ground() -> Pic {
+    let mut pic = Pic::plain(1920, 1080, [84, 92, 88]);
+    // 右下角纯白的费用数字、左上角的黑底，每个画面都有
+    pic.paint(1800, 900, 60, 50, [255; 3]);
+    pic.paint(0, 0, 120, 60, [0; 3]);
+    let (blue, green, dark) = ([224, 189, 110], [66, 174, 153], [40, 40, 40]);
+    for (x, y, hp, sp) in [
+        (500, 400, 125, 60),
+        (800, 500, 90, 80),
+        (1100, 600, 60, 125),
+    ] {
+        pic.paint(x, y, 125, 12, dark);
+        pic.paint(x, y, hp, 6, blue);
+        pic.paint(x, y + 6, sp, 5, green);
+    }
+    for (x, y, hp) in [(600, 700, 70), (900, 300, 40)] {
+        pic.paint(x, y, 105, 6, dark);
+        pic.paint(x, y, hp, 6, ORANGE);
+    }
+    pic
+}
+
+#[test]
+fn a_recolored_picture_is_put_back() {
+    let whole = rect(0, 0, 1920, 1080);
+    let pic = bars_on_ground();
+    let image = Image::new(&pic.data, pic.w, pic.h, 3);
+    // 没调过色的不动
+    assert_eq!(correct(&image, whole).err(), Some(Kept::Fine));
+    let lengths = |bars: &[HpBar]| {
+        let mut all: Vec<(i32, i32)> = bars.iter().map(|b| (b.x, b.y)).collect();
+        all.sort_unstable();
+        all
+    };
+    let right = lengths(&read_once(&image, whole).adjust.bars);
+    assert!(right.len() >= 5, "{right:?}");
+    // 暗三成
+    let dark: Vec<u8> = pic
+        .data
+        .iter()
+        .map(|v| (f64::from(*v) * 0.7) as u8)
+        .collect();
+    let dark = Image::new(&dark, pic.w, pic.h, 3);
+    let new = correct(&dark, whole).unwrap_or_else(|why| panic!("没校正：{why:?}"));
+    assert_eq!(new.data.len(), pic.data.len());
+    assert_eq!(lengths(&new.reading.adjust.bars), right, "{:?}", new.tune);
+    // 画面里没有条，不乱猜
+    let empty = Pic::plain(1920, 1080, [84, 92, 88]);
+    let empty = Image::new(&empty.data, empty.w, empty.h, 3);
+    assert_eq!(correct(&empty, whole).err(), Some(Kept::Failed));
+}
+
+#[test]
+fn correcting_keeps_what_was_done_by_hand() {
+    let pic = bars_on_ground();
+    let whole = rect(0, 0, 1920, 1080);
+    let image = Image::new(&pic.data, pic.w, pic.h, 3);
+    let mut old = read_once(&image, whole).adjust;
+    let full = Full {
+        most: 3000,
+        name: "a".into(),
+    };
+    old.pick(0, Some(full.clone()));
+    let boss = old.add_boss(rect(1300, 200, 200, 10), Some(300));
+    let by_hand = old.bars[boss];
+    let mut new = read_once(&image, whole).adjust;
+    let before = new.bars.len();
+    new.take_over(&old, &image);
+    assert_eq!(new.bars.len(), before + 1);
+    assert!(new.bars.contains(&by_hand), "{:?}", new.bars);
+    let filled = (0..new.bars.len()).filter(|i| new.picked(*i) == Some(&full));
+    assert_eq!(filled.count(), 1);
+    // 自动认的都要人核对
+    assert!(new.bars.iter().all(|b| *b == by_hand || !b.sure));
 }

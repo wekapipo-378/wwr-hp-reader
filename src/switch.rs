@@ -1,6 +1,6 @@
-//! 上面一行打勾的格子，都存在「settings.ini」里。
+//! 上面一行打勾的格子。
 //!
-//! 「显示误差」写着「开」或「关」；「显示的条」写着露出来的是哪几种（用户 2026-12-29 要的开关）。
+//! 「显示误差」存在「settings.ini」里，写着「开」或「关」；露出哪几种条不存，每次打开都是全露出来。
 
 use std::ptr::null;
 
@@ -13,7 +13,6 @@ use hp_reader::detect::Kind;
 use crate::{result, settings, wide, with, ID_ERRORS, ID_KINDS};
 
 const NAME: &str = "显示误差";
-const SHOWN: &str = "显示的条";
 /// 几种条，从左到右。
 const KINDS: [&str; 5] = ["敌人", "干员", "技力", "技能", "其他"];
 
@@ -75,27 +74,13 @@ fn make(parent: HWND, text: &str, id: i32, on: bool) -> HWND {
     }
 }
 
-/// 建好每种条的那几格，返回认不出来时要说的话。没存过就是都显示。
-pub(crate) fn kind_boxes(parent: HWND) -> String {
-    let mut note = String::new();
-    let mut hidden = Hidden::default();
-    if let Some(text) = settings::get(SHOWN) {
-        let words: Vec<&str> = text.split_whitespace().collect();
-        if words.iter().all(|w| KINDS.contains(w)) {
-            hidden = KINDS.map(|k| !words.contains(&k));
-        } else {
-            note = format!("settings.ini 里的{SHOWN}看不懂，先都显示\n");
-        }
-    }
-    let boxes = std::array::from_fn(|i| {
-        let id = ID_KINDS + i as i32;
-        Some(make(parent, KINDS[i], id, !hidden[i]))
-    });
-    with(|a| (a.hidden, a.kinds) = (hidden, boxes));
-    note
+/// 建好每种条的那几格。每次打开都是全勾上，不记上次的（用户 2026-12-29 定）。
+pub(crate) fn kind_boxes(parent: HWND) {
+    let boxes = std::array::from_fn(|i| Some(make(parent, KINDS[i], ID_KINDS + i as i32, true)));
+    with(|a| (a.hidden, a.kinds) = (Hidden::default(), boxes));
 }
 
-/// 第 `at` 种点了一下：马上藏起来或露出来，马上存。
+/// 第 `at` 种点了一下：马上藏起来或露出来。
 pub(crate) fn kind_clicked(at: usize, window: HWND) {
     show_kind(at, unsafe { SendMessageW(window, BM_GETCHECK, 0, 0) } != 0);
 }
@@ -110,12 +95,6 @@ pub(crate) fn show_kind(at: usize, on: bool) {
         unsafe { SendMessageW(window, BM_SETCHECK, usize::from(on), 0) };
     }
     result::hide_kinds(hidden);
-    let shown = KINDS.iter().zip(hidden).filter(|(_, h)| !h);
-    let shown: Vec<&str> = shown.map(|(k, _)| *k).collect();
-    if let Err(why) = settings::set(SHOWN, &shown.join(" ")) {
-        crate::log::write(&format!("{SHOWN}存不了：{why}"));
-        result::say(&format!("{SHOWN}没存上，下次打开还是原来的"));
-    }
 }
 
 /// 点了一下：马上换，马上存。

@@ -3,5 +3,7 @@
 pub mod detect;
 pub mod keys;
 pub mod pins;
+pub mod recolor;
 pub mod sections;
+pub mod steady;
 pub mod view;
