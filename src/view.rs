@@ -1437,19 +1437,9 @@ impl Adjust {
         self.other
     }
 
-    /// 有没有「其他」，有才用得上填它长度的格子。
+    /// 有没有「其他」。
     pub fn has_other(&self) -> bool {
         self.bars.iter().any(|b| b.kind == Kind::Boss)
-    }
-
-    /// 填了像素：原来那么长的「其他」一起变。
-    pub fn set_other(&mut self, total: i32) {
-        let same = |i: &usize| {
-            self.is_endless(*i) || self.other.is_none_or(|o| same_length(self.measured[*i], o))
-        };
-        let which = (0..self.bars.len()).filter(same);
-        let which: Vec<usize> = which.collect();
-        self.change_other(&which, total);
     }
 
     /// 改了第 `i` 条「其他」的整条长度：和它一样长的一起变，长短不同的不动。

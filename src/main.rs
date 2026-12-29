@@ -55,12 +55,10 @@ pub const ID_KEY: i32 = 4;
 pub const ID_ERRORS: i32 = 5;
 pub const ID_COPY: i32 = 6;
 pub const ID_SAVE: i32 = 7;
-pub const ID_OTHER: i32 = 8;
 /// 从这个数起，每种条要不要显示各占一个
 pub const ID_KINDS: i32 = 20;
 // windows-sys 把这几个放在没启用的模块里
 pub(crate) const EM_SETSEL: u32 = 0xb1;
-pub(crate) const EM_LIMITTEXT: u32 = 0xc5;
 pub(crate) const EM_SETCUEBANNER: u32 = 0x1501;
 /// 还没有结果时窗口里面多大，出了问题再多几行写字
 const SMALL: (i32, i32) = (332, 239);

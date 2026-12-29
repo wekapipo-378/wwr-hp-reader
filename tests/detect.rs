@@ -2870,9 +2870,9 @@ fn other_bars_of_one_length_change_together() {
     a.drag(j, Part::Right, 500.0);
     assert_eq!((totals(&a), a.other()), (vec![94, 200, 200], Some(200)));
     // 填像素也一样；打到一半比血还短的，打完变回来
-    a.set_other(60);
+    a.set_kind_length(j, 60);
     assert_eq!(totals(&a), [94, 100, 60]);
-    a.set_other(250);
+    a.set_kind_length(j, 250);
     assert_eq!(totals(&a), [94, 250, 250]);
     a.show_errors(false);
     assert_eq!((a.short(i), a.short(j)), ("40.0%".into(), "20.0%".into()));
@@ -2936,7 +2936,7 @@ fn a_pinned_other_bar_keeps_its_length() {
     // 空了：不写剩多少，调长度也不会冒出数字来
     let mut c = new();
     let k = c.place_pin(&view(&three), &a.pins()[0]);
-    c.set_other(480);
+    c.set_kind_length(k, 480);
     assert_eq!((c.label(k).as_str(), c.bars[k].total), ("--%", 480));
 }
 

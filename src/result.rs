@@ -27,7 +27,7 @@ use crate::shot::{self, Shot};
 use crate::switch::{self, Hidden};
 use crate::window::Place;
 use crate::{mouse, pick, register, scaled, values, wide, with, Found};
-use crate::{EM_LIMITTEXT, ID_COPY, ID_OTHER, ID_SAVE};
+use crate::{ID_COPY, ID_SAVE};
 
 const UNSURE_COLOR: u32 = 0x5c_dcff; // 黄：没看清的只靠它表示，别的地方不能用
 const WHITE: u32 = 0xff_ffff;
@@ -52,8 +52,6 @@ const GRAB_PX: i32 = 10; // 离竖线这么近就能拖
 const SNAP_PX: f64 = 8.0; // 拉条时离真的边这么近就吸过去
 const SELECT_PX: i32 = 4; // 列表里按住移动这么远算选字，不然算点
 const DRAW_PX: i32 = 6; // 按住移动这么远才算拖，不然算点
-/// 整条长度填得比这还短，多半是还没打完
-const MIN_LENGTH: i32 = 20;
 
 /// 鼠标按着的时候在做什么。
 #[derive(Clone, Copy, Debug)]
@@ -116,8 +114,6 @@ pub struct ResultView {
     hidden: Hidden,
     /// 列表最上面是第几条
     scroll: usize,
-    /// 填「其他」整条多长的格子，有「其他」才显示
-    other: HWND,
     /// 「复制图片」「另存为」
     buttons: [HWND; 2],
     /// 列表里选中的字，从哪到哪
@@ -591,7 +587,6 @@ fn labels(r: &ResultView) -> Vec<(usize, Label)> {
 
 /// 重新安排编号的位置并重画。血条或画面变了就要叫它。
 fn arrange(window: HWND) {
-    show_other();
     let Some(r) = view(|r| r.clone()) else {
         return;
     };
@@ -712,28 +707,6 @@ pub(crate) fn list_changed(group: Group, old: &[Full], new: &[Full], bad: &[usiz
         say(&note);
         search::refresh();
     }
-}
-
-/// 有「其他」才显示填它长度的格子，里面写现在多长；正在里面打字就不动它。
-fn show_other() {
-    let now = view(|r| (r.other, r.adjust.has_other(), r.adjust.other()));
-    let Some((edit, shown, length)) = now else {
-        return;
-    };
-    unsafe {
-        let typing = GetFocus() == edit;
-        if !(typing && shown) && typed_length(edit) != length {
-            let text = length.map_or(String::new(), |l| l.to_string());
-            SetWindowTextW(edit, wide(&text).as_ptr());
-        }
-        ShowWindow(edit, if shown { SW_SHOWNA } else { SW_HIDE });
-    }
-}
-
-fn typed_length(edit: HWND) -> Option<i32> {
-    let mut text = [0u16; 8];
-    let n = unsafe { GetWindowTextW(edit, text.as_mut_ptr(), text.len() as i32) };
-    String::from_utf16_lossy(&text[..n as usize]).parse().ok()
 }
 
 /// 误差要不要显示，改了马上换。
@@ -1071,12 +1044,11 @@ fn layout(window: HWND) {
     let parts = view(|r| {
         r.client = (w, h);
         r.camera.resize((w - s(SIDE), h - s(FOOT)));
-        (r.other, r.buttons)
+        r.buttons
     });
-    if let Some((other, [copy, save])) = parts {
+    if let Some([copy, save]) = parts {
         let top = h - s(FOOT) + s(7);
         unsafe {
-            MoveWindow(other, s(78), top, s(52), s(26), 1);
             let right = w - s(SIDE);
             MoveWindow(copy, right - s(2 * BUTTON + 8), top, s(BUTTON), s(28), 1);
             MoveWindow(save, right - s(BUTTON), top, s(BUTTON), s(28), 1);
@@ -1144,26 +1116,6 @@ pub(crate) fn open(shot: Rc<Shot>, found: Found, adjust: Adjust, note: String) {
         let grow = |v: i32, least: i32| ((f64::from(v) * zoom).round() as i32).max(s(least));
         let room = (grow(whole.w, VIEW_MIN.0), grow(whole.h, VIEW_MIN.1));
         let (bold, small) = (shot::font(s(20), true), shot::font(s(14), false));
-        let box_of = |id: i32, shown: u32| {
-            let edit = CreateWindowExW(
-                WS_EX_CLIENTEDGE,
-                wide("EDIT").as_ptr(),
-                null(),
-                WS_CHILD | shown | (ES_NUMBER | ES_CENTER) as u32,
-                0,
-                0,
-                0,
-                0,
-                window,
-                id as usize as HMENU,
-                GetModuleHandleW(null()),
-                null(),
-            );
-            SendMessageW(edit, EM_LIMITTEXT, 4, 0);
-            SendMessageW(edit, WM_SETFONT, small as usize, 0);
-            edit
-        };
-        let other = box_of(ID_OTHER, 0);
         let button = |text: &str, id: i32| {
             let button = CreateWindowExW(
                 0,
@@ -1202,7 +1154,6 @@ pub(crate) fn open(shot: Rc<Shot>, found: Found, adjust: Adjust, note: String) {
                 chosen: None,
                 hidden,
                 scroll: 0,
-                other,
                 buttons,
                 selection: None,
                 labels: Vec::new(),
@@ -1526,20 +1477,11 @@ fn paint(window: HWND) {
         }
         let row = (room.1 + s(4), room.1 + s(36));
         let mut zoom = format!("放大 {:.1} 倍", r.camera.zoom());
-        // 填「其他」长度的格子，有「其他」才有
-        let (at, other) = (s(12), r.adjust.has_other());
-        let (hint, unit) = if other {
-            ("其他长度", "像素")
-        } else {
-            ("", "")
-        };
-        let start = at + if other { s(164) } else { 0 };
+        let start = s(12);
         if start + s(90) > color.0 {
             zoom.clear(); // 窗口小，放不下
         }
         for (text, left, right) in [
-            (hint, at, at + s(64)),
-            (unit, at + s(122), at + s(156)),
             (&zoom, start, start + s(90)),
             (&r.note, start + s(98), long.0 - s(8)),
         ] {
@@ -2023,24 +1965,6 @@ unsafe extern "system" fn proc(window: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 EN_KILLFOCUS => search::finish(),
                 _ => {}
             }
-        }
-        WM_COMMAND if wp == ID_OTHER as usize | (EN_CHANGE as usize) << 16 => {
-            let changed = view(|r| {
-                let new = typed_length(r.other).filter(|v| *v >= MIN_LENGTH)?;
-                let fresh = r.adjust.has_other() && r.adjust.other() != Some(new);
-                fresh.then(|| r.adjust.set_other(new))
-            });
-            if changed.flatten().is_some() {
-                arrange(window);
-            }
-        }
-        // 填完了记一笔；没填完的变回去
-        WM_COMMAND if wp == ID_OTHER as usize | (EN_KILLFOCUS as usize) << 16 => {
-            let length = view(|r| r.adjust.other()).flatten();
-            if let Some(length) = length {
-                crate::log::write(&format!("其他长度：{length}"));
-            }
-            show_other();
         }
         WM_PAINT => paint(window),
         WM_ERASEBKGND => return 1,
